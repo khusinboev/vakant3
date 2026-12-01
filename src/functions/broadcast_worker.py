@@ -1106,10 +1106,33 @@ async def process_once(
     return True
 
 
-async def _reset_stale(connect) -> int:
+#: The stale-claim reset may wait this long for the write lock; still locked
+#: after that, it is skipped and retried on the next loop tick. Mirrors
+#: ``src.db.connection.MAINTENANCE_BUSY_TIMEOUT_MS`` (not imported at module
+#: level: that pulls in ``config``, which needs a real TOKEN).
+RESET_BUSY_TIMEOUT_MS = 15000
+
+
+async def _reset_stale(connect) -> int | None:
+    """Reset stale claims; ``None`` when the database stayed locked (retry next tick).
+
+    A locked database (a long writer, the API's WAL checkpoint) is expected
+    now and then, so it is one WARNING line, not an ERROR traceback.
+    """
+    from src.db.connection import busy_timeout  # local: config import needs a real TOKEN
+
     try:
         async with connect() as conn:
-            restored = await reset_stale_claims(conn)
+            try:
+                async with busy_timeout(conn, RESET_BUSY_TIMEOUT_MS):
+                    restored = await reset_stale_claims(conn)
+            except sqlite3.OperationalError as exc:
+                if not _is_lock_error(exc):
+                    raise
+                if conn.in_transaction:
+                    await conn.rollback()
+                logger.warning("broadcast worker: stale claim reset skipped (%s), retrying next tick", exc)
+                return None
     except asyncio.CancelledError:
         raise
     except Exception:  # pragma: no cover - fresh DB without the tables yet
@@ -1136,8 +1159,8 @@ async def broadcast_worker_loop(
     while True:
         now = time.monotonic()
         if last_reset is None or now - last_reset >= STALE_RESET_INTERVAL_SECONDS:
-            last_reset = now
-            await _reset_stale(connect)
+            if await _reset_stale(connect) is not None:
+                last_reset = now
         try:
             worked = await process_once(bot, connect=connect, bucket=bucket, pause=SHARED_PAUSE)
         except asyncio.CancelledError:
