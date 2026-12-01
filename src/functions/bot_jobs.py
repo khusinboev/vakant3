@@ -29,13 +29,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 import aiosqlite
 
-from src.db.connection import connect
+from src.db.connection import MAINTENANCE_BUSY_TIMEOUT_MS, busy_timeout, connect, is_lock_error
 from src.db.settings import invalidate_settings_cache
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,9 @@ JOB_TIMEOUT_SECONDS = 120
 STALE_JOB_SECONDS = JOB_TIMEOUT_SECONDS + 30
 #: How often the loop looks for ``running`` rows a dead process left behind.
 REAP_INTERVAL_SECONDS = 60
+#: The reaper may wait this long for the write lock (another writer, the API's
+#: WAL checkpoint); still locked after that, it is skipped until the next tick.
+REAP_BUSY_TIMEOUT_MS = MAINTENANCE_BUSY_TIMEOUT_MS
 
 JobHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]]
 
@@ -208,6 +212,28 @@ async def reap_stale_jobs(
     return cursor.rowcount or 0
 
 
+async def _reap(conn: aiosqlite.Connection) -> bool:
+    """Run ``reap_stale_jobs`` with the maintenance busy timeout; False when the DB stayed locked.
+
+    A locked database is expected now and then (a long writer, a checkpoint)
+    and the reaper simply runs again on the next tick, so it is one WARNING
+    line, not an ERROR traceback.
+    """
+    try:
+        async with busy_timeout(conn, REAP_BUSY_TIMEOUT_MS):
+            reaped = await reap_stale_jobs(conn)
+    except sqlite3.OperationalError as exc:
+        if not is_lock_error(exc):
+            raise
+        if conn.in_transaction:
+            await conn.rollback()
+        logger.warning("bot_jobs: stale job reap skipped (%s), retrying next tick", exc)
+        return False
+    if reaped:
+        logger.warning("bot_jobs: %s stale running job(s) marked failed", reaped)
+    return True
+
+
 async def bot_jobs_loop(*, connect=connect, poll_seconds: float | None = None) -> None:
     """Poll ``bot_jobs`` every ``POLL_SECONDS`` and run at most one job per tick."""
     logger.info("bot_jobs_loop ishga tushdi")
@@ -217,13 +243,16 @@ async def bot_jobs_loop(*, connect=connect, poll_seconds: float | None = None) -
             async with connect() as conn:
                 now = time.monotonic()
                 if last_reap is None or now - last_reap >= REAP_INTERVAL_SECONDS:
-                    last_reap = now
-                    reaped = await reap_stale_jobs(conn)
-                    if reaped:
-                        logger.warning("bot_jobs: %s stale running job(s) marked failed", reaped)
+                    if await _reap(conn):
+                        last_reap = now
                 row = await claim_next_job(conn)
                 if row is not None:
                     await run_claimed_job(conn, row)
+        except sqlite3.OperationalError as exc:
+            if not is_lock_error(exc):
+                logger.exception("bot_jobs_loop xato")
+            else:
+                logger.warning("bot_jobs_loop: tick skipped (%s), retrying next tick", exc)
         except Exception:
             logger.exception("bot_jobs_loop xato")
         await asyncio.sleep(POLL_SECONDS if poll_seconds is None else poll_seconds)

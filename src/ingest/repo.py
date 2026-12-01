@@ -2,15 +2,26 @@
 
 Writes run in short explicit transactions (``BEGIN IMMEDIATE`` ... ``COMMIT``)
 that never span network I/O; the runner calls them between HTTP requests.
+Bulk writes are cut into chunks of at most ``WRITE_CHUNK`` rows (``BATCH_SIZE``
+for list upserts, ``PURGE_CHUNK`` for deletes), one transaction each, and
+``write_tx`` leaves the lock free for ``WRITE_GAP_SECONDS`` once a connection
+has written back to back for ``WRITE_STREAK_SECONDS``: SQLite's busy handler
+polls every <= 100 ms, so a run of transactions committed one right after the
+other starves every other writer (the bot's reapers, the API) even when each
+transaction alone is short.
 Read helpers at the bottom (``search``, ``get``, ``freshest_for_post``) are the
 contract the API / auto-post / notifications use. Every function expects a
 connection with ``row_factory = aiosqlite.Row`` (``src/db/connection.connect``).
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
+import logging
 import re
+import time
+import weakref
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Iterable, Optional, Sequence
 
@@ -18,7 +29,20 @@ from src.ingest import dedup, quality
 from src.ingest.base import NormalizedVacancy
 from src.ingest.text import excerpt
 
-BATCH_SIZE = 200
+logger = logging.getLogger(__name__)
+
+#: Rows per list-upsert transaction (each new row also runs a dedup lookup).
+BATCH_SIZE = 100
+#: Rows per close transaction (each closed row may regroup its dedup group).
+WRITE_CHUNK = 50
+#: Rows per purge (DELETE + FTS delete trigger) transaction.
+PURGE_CHUNK = 500
+#: A connection that has written back to back for this long yields the lock...
+WRITE_STREAK_SECONDS = 1.0
+#: ... for this long (> the busy handler's 100 ms poll step) before its next BEGIN.
+WRITE_GAP_SECONDS = 0.15
+#: A single write transaction holding the lock longer than this is logged.
+SLOW_TX_SECONDS = 2.0
 SEARCH_MAX_LIMIT = 50
 EXCERPT_LEN = 400
 #: Description-like fields are already stored as ``description_text``.
@@ -33,15 +57,57 @@ DETAIL_BACKOFF_MAX = 86_400
 DETAIL_FAILURE_GIVE_UP = 8
 
 
+class _Streak:
+    __slots__ = ("started", "last_end")
+
+    def __init__(self) -> None:
+        self.started = 0.0
+        self.last_end: float | None = None
+
+
+#: Per connection: when its current run of back-to-back write transactions began.
+_streaks: "weakref.WeakKeyDictionary[Any, _Streak]" = weakref.WeakKeyDictionary()
+
+
+async def _yield_lock_if_streaking(conn) -> None:
+    streak = _streaks.get(conn)
+    if streak is None:
+        streak = _streaks[conn] = _Streak()
+    now = time.monotonic()
+    if streak.last_end is None or now - streak.last_end >= WRITE_GAP_SECONDS:
+        streak.started = now  # the lock was free long enough: a new run starts
+        return
+    if now - streak.started >= WRITE_STREAK_SECONDS:
+        await asyncio.sleep(WRITE_GAP_SECONDS - (now - streak.last_end))
+        streak.started = time.monotonic()
+
+
+def _end_tx(conn, began: float) -> None:
+    ended = time.monotonic()
+    streak = _streaks.get(conn)
+    if streak is not None:
+        streak.last_end = ended
+    if ended - began > SLOW_TX_SECONDS:
+        logger.warning("ingest: a write transaction held the lock for %.1fs", ended - began)
+
+
 @asynccontextmanager
 async def write_tx(conn) -> AsyncIterator[None]:
+    await _yield_lock_if_streaking(conn)
     await conn.execute("BEGIN IMMEDIATE")
+    began = time.monotonic()
     try:
         yield
     except BaseException:
-        await conn.rollback()
+        try:
+            await conn.rollback()
+        finally:
+            _end_tx(conn, began)
         raise
-    await conn.commit()
+    try:
+        await conn.commit()
+    finally:
+        _end_tx(conn, began)
 
 
 def _dumps(value: Any) -> str:
@@ -223,7 +289,7 @@ async def close(conn, uids: Sequence[str], reason: str, now: int) -> int:
     if not uids:
         return 0
     total = 0
-    for chunk in _chunks(list(uids), BATCH_SIZE):
+    for chunk in _chunks(list(uids), WRITE_CHUNK):
         marks = ",".join("?" * len(chunk))
         async with write_tx(conn):
             cur = await conn.execute(
@@ -253,13 +319,21 @@ async def close_stale(conn, source: str, seen_before: int, now: int, limit: int 
 
 
 async def purge_closed(conn, closed_before: int, limit: int = 5000) -> int:
-    async with write_tx(conn):
-        cur = await conn.execute(
-            """DELETE FROM vacancies WHERE id IN (
-                   SELECT id FROM vacancies WHERE status = 'closed' AND closed_at < ? LIMIT ?)""",
-            (closed_before, limit),
-        )
-        return cur.rowcount
+    """Delete up to ``limit`` rows closed before ``closed_before``, ``PURGE_CHUNK`` per transaction."""
+    total = 0
+    while total < limit:
+        size = min(PURGE_CHUNK, limit - total)
+        async with write_tx(conn):
+            cur = await conn.execute(
+                """DELETE FROM vacancies WHERE id IN (
+                       SELECT id FROM vacancies WHERE status = 'closed' AND closed_at < ? LIMIT ?)""",
+                (closed_before, size),
+            )
+            deleted = cur.rowcount or 0
+        total += deleted
+        if deleted < size:
+            break
+    return total
 
 
 async def mark_checked(conn, uid: str, now: int) -> None:
