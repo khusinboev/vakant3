@@ -284,7 +284,7 @@ def main_menu_kb(
 
     Jobs / Profile / Saved are reply-keyboard ``web_app`` buttons: they open the
     Mini App WITHOUT initData, so each URL carries the user's signed ``bt``
-    login link (``src/functions/webapp_link.py``; valid 7 days). Laws and HR are
+    login link (``src/functions/webapp_link.py``; valid 60 days, refreshed after 6). Laws and HR are
     plain text buttons routed by ``TextKey``. Admins (any role, viewer+) get a
     last row with the single Admin button; everybody else never sees it.
     """
