@@ -16,8 +16,12 @@ Token (version 1), base64url without padding, exactly 39 characters::
 
 The key is HKDF-SHA256(WEBAPP_SECRET, info=``vakant3/bot-link/v1``): it never
 equals the session-signing key, and rotating ``WEBAPP_SECRET`` voids every
-outstanding link. A link is valid for :data:`BOT_LINK_TTL_SECONDS` (7 days)
-from issue.
+outstanding link. A link is valid for :data:`BOT_LINK_TTL_SECONDS` (60 days)
+from issue. The TTL is long on purpose: Telegram keeps a reply keyboard on the
+client until the bot replaces it, and the bot can only replace it when the user
+writes to it (``src/middleware/keyboard_refresh.py`` does that after 6 days).
+Verification computes ``iat + TTL``, so raising the TTL also revived links
+issued under the old 7-day TTL; revocation (below) still applies to them.
 
 Revocation is not inside the token (so signing stays a pure function the bot
 can call while building a keyboard, without a database read): the column
@@ -51,7 +55,7 @@ logger = logging.getLogger(__name__)
 #: The query parameter that carries the token (the frontend uses the same name).
 BOT_LINK_PARAM = "bt"
 BOT_LINK_VERSION = 1
-BOT_LINK_TTL_SECONDS = 7 * 86_400
+BOT_LINK_TTL_SECONDS = 60 * 86_400
 #: Issue dates this far ahead of the verifier's clock are tolerated (two processes).
 BOT_LINK_SKEW_SECONDS = 60
 #: Exact length of a version-1 token (29 bytes, base64url, no padding).
@@ -192,7 +196,7 @@ def webapp_url(user_id: int, path: str = "/app", **query: object) -> str:
     ``path`` is relative to the origin of ``WEBAPP_URL`` (``/app`` is the Mini
     App entry; ``/admin`` the admin panel). ``query`` values are stringified;
     ``None`` drops a key, and a ``bt`` in ``query`` is ignored. The token is
-    bound to ``user_id`` and valid for 7 days.
+    bound to ``user_id`` and valid for ``BOT_LINK_TTL_SECONDS`` (60 days).
 
     Without a usable ``WEBAPP_SECRET`` (or with an invalid id) the URL is
     returned WITHOUT ``bt``: the button still opens the app, the user just is
