@@ -160,26 +160,17 @@ async def test_a_non_admin_typing_the_admin_label_gets_nothing_from_the_panel(ux
     assert ux.session.of(SendMessage) == []  # no panel, no leak of the admin menu
 
 
-async def test_stale_keyboards_are_refreshed_on_the_next_laws_tap(ux):
-    async def sent_before_content():
+async def test_laws_tap_handler_no_longer_refreshes_the_keyboard_itself(ux):
+    """The refresh moved to ``KeyboardRefreshMiddleware`` (gate-aware, after the
+    handler; see tests/test_keyboard_refresh.py). The handler only answers."""
+    for sent_at in (None, int(time.time()) - main_menu.REFRESH_AFTER_SECONDS - 5):
+        async with aiosqlite.connect(ux.db_path) as conn:
+            await conn.execute("UPDATE users SET kb_sent_at = ? WHERE user_id = ?", (sent_at, USER))
+            await conn.commit()
         await ux.send(USER, t("uz", "menu.laws"))
-        texts = [m.text for m in ux.session.of(SendMessage)]
+        assert [m.text for m in ux.session.of(SendMessage)] == [t("uz", "content.laws.header")]
         ux.session.requests.clear()
-        return texts
-
-    # never sent with signed links (NULL): refreshed, then the content follows
-    assert await sent_before_content() == [t("uz", "menu.refreshed"), t("uz", "content.laws.header")]
-    assert await sent_before_content() == [t("uz", "content.laws.header")]  # fresh now
-    week_ago = int(time.time()) - main_menu.REFRESH_AFTER_SECONDS - 5
-    async with aiosqlite.connect(ux.db_path) as conn:
-        await conn.execute("UPDATE users SET kb_sent_at = ? WHERE user_id = ?", (week_ago, USER))
-        await conn.commit()
-    assert await sent_before_content() == [t("uz", "menu.refreshed"), t("uz", "content.laws.header")]
-    recent = int(time.time()) - main_menu.REFRESH_AFTER_SECONDS + 3600
-    async with aiosqlite.connect(ux.db_path) as conn:
-        await conn.execute("UPDATE users SET kb_sent_at = ? WHERE user_id = ?", (recent, USER))
-        await conn.commit()
-    assert await sent_before_content() == [t("uz", "content.laws.header")]
+        assert (await ux.rows("SELECT kb_sent_at FROM users WHERE user_id = ?", (USER,)))[0][0] == sent_at
 
 
 async def test_start_escapes_the_first_name(ux):

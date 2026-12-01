@@ -5,7 +5,8 @@ its ``web_app`` buttons carry a signed ``bt`` login link (60-day TTL,
 ``src/functions/webapp_link.py``). This middleware re-sends the main keyboard
 (``menu.refreshed`` text) after any private-chat message or callback query
 once the stored keyboard is older than ``main_menu.REFRESH_AFTER_SECONDS``
-(6 days) or was never sent with signed links (``users.kb_sent_at`` NULL).
+(6 days). Only users the bot already gave the main menu to are refreshed
+(``users.kb_sent_at`` NOT NULL, see "gates" below).
 
 Wiring (``main.py``, :meth:`KeyboardRefreshMiddleware.install`): the instance is an OUTER middleware on ``dp.message`` and
 ``dp.callback_query`` (so it also runs for updates no handler matched, e.g.
@@ -29,6 +30,24 @@ When it does NOT send:
 * unknown users, banned users, users flagged ``blocked``, and users who never
   pressed /start (``started_at`` NULL): /start sends the keyboard itself.
 
+Gates: the middleware must never hand the main menu to a user /start would
+not give it to (referral gate or channel subscription prompt). Cheapest
+correct rule, without any Telegram call per message:
+
+* ``kb_sent_at`` NULL -> never refresh. Only ``send_main_menu`` stamps it, and
+  /start calls that only after both gates passed, so NULL means "the bot never
+  gave this user the main menu" (or the keyboard predates m022: such a user
+  gets a signed one on the next /start; in prod that was one user).
+* referral gate locked now (``referral_gate.get_referral_gate_state``, the
+  bot's own wrapper with its ``ADMIN_IDS`` bypass; one DB read, only when the
+  keyboard is already stale) -> no refresh (the admin may have enabled the
+  gate after the user got the menu).
+* the cached subscription verdict in ``subscription_checks`` (written by the
+  API entry gate, dropped by the bot's membership handler on joins) says
+  "not subscribed" -> no refresh. No cached row counts as subscribed, the
+  same fail-open the gate itself uses; a fresh live ``getChatMember`` per
+  message (what /start does, uncached) is deliberately not made here.
+
 Cost: an in-process per-user cache remembers "nothing to do until T" (at most
 ``cache_seconds``, default 10 minutes), so a chatty user costs one indexed
 single-row read per 10 minutes; a per-user in-flight guard stops two
@@ -47,7 +66,7 @@ from aiogram.types import CallbackQuery, Message, TelegramObject
 
 from src.db.connection import connect
 from src.filters.admin import current_admin_role
-from src.functions import main_menu
+from src.functions import main_menu, referral_gate
 from src.i18n import normalize_lang, t
 
 logger = logging.getLogger(__name__)
@@ -55,12 +74,15 @@ logger = logging.getLogger(__name__)
 #: Key under which the outer layer hands its probe to the inner tracker.
 PROBE_KEY = "kb_refresh_probe"
 
-# Column sets tried in order: very old databases may lack ``banned`` (m009)
-# or ``started_at`` (m006); ``kb_sent_at`` (m022) is required.
+# Column sets tried in order: very old databases may lack ``banned`` (m009),
+# ``started_at`` or ``subscription_checks`` (m006); ``kb_sent_at`` (m022) is
+# required. Columns: kb_sent_at, lang, blocked, banned, started_at, sub_ok.
+_SUB = "LEFT JOIN subscription_checks s ON s.user_id = u.user_id"
 _QUERIES = (
-    "SELECT kb_sent_at, lang, blocked, banned, started_at FROM users WHERE user_id = ?",
-    "SELECT kb_sent_at, lang, blocked, NULL AS banned, started_at FROM users WHERE user_id = ?",
-    "SELECT kb_sent_at, lang, blocked, NULL AS banned, 1 AS started_at FROM users WHERE user_id = ?",
+    f"SELECT u.kb_sent_at, u.lang, u.blocked, u.banned, u.started_at, s.ok FROM users u {_SUB} WHERE u.user_id = ?",
+    "SELECT kb_sent_at, lang, blocked, banned, started_at, NULL FROM users WHERE user_id = ?",
+    "SELECT kb_sent_at, lang, blocked, NULL, started_at, NULL FROM users WHERE user_id = ?",
+    "SELECT kb_sent_at, lang, blocked, NULL, 1, NULL FROM users WHERE user_id = ?",
 )
 
 
@@ -202,16 +224,21 @@ class KeyboardRefreshMiddleware(BaseMiddleware):
             logger.warning("kb_sent_at not read user_id=%s: %s", user_id, exc)
             self._quiet(user_id, backoff)
             return False
-        if row is None or row[2] or row[3] or row[4] is None:
-            # unknown, blocked, banned or never started
+        if row is None or row[2] or row[3] or row[4] is None or row[0] is None:
+            # unknown, blocked, banned, never started, or never given the main menu
             self._quiet(user_id, backoff)
             return False
-        sent_at = row[0]
-        if sent_at is not None:
-            stale_at = int(sent_at) + main_menu.REFRESH_AFTER_SECONDS
-            if now < stale_at:
-                self._quiet(user_id, min(stale_at, backoff))
-                return False
+        stale_at = int(row[0]) + main_menu.REFRESH_AFTER_SECONDS
+        if now < stale_at:
+            self._quiet(user_id, min(stale_at, backoff))
+            return False
+        if row[5] is not None and not int(row[5]):
+            self._quiet(user_id, backoff)  # cached verdict: not subscribed
+            return False
+        gate = await referral_gate.get_referral_gate_state(user_id)
+        if not bool(gate.get("unlocked")):
+            self._quiet(user_id, backoff)
+            return False
 
         role = await current_admin_role(user_id)
         if role and not probe.handled:

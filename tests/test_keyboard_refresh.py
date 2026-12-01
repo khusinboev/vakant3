@@ -29,7 +29,7 @@ from src.buttons.buttuns import button_text
 from src.db.connection import connect as real_connect
 from src.db.migrate import run_migrations
 from src.filters import admin as admin_filter
-from src.functions import main_menu
+from src.functions import main_menu, referral_gate
 from src.functions.webapp_link import BOT_LINK_TTL_SECONDS, verify_bot_link
 from src.handlers import admin as admin_handlers
 from src.handlers import content as content_handlers
@@ -74,6 +74,19 @@ class Env(b1.Harness):
             await conn.execute("UPDATE users SET kb_sent_at = ? WHERE user_id = ?", (sent_at, user_id))
             await conn.commit()
 
+    async def execute(self, sql, params=()):
+        async with aiosqlite.connect(self.db_path) as conn:
+            await conn.execute(sql, params)
+            await conn.commit()
+
+    async def set_referral_gate(self, enabled, required=3):
+        await self.execute(
+            "INSERT INTO webapp_admin_settings (singleton, referral_enabled, referral_required_count) "
+            "VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET "
+            "referral_enabled = excluded.referral_enabled, referral_required_count = excluded.referral_required_count",
+            (int(enabled), required),
+        )
+
     async def kb(self, user_id):
         return (await self.rows("SELECT kb_sent_at FROM users WHERE user_id = ?", (user_id,)))[0][0]
 
@@ -103,6 +116,10 @@ async def env(tmp_path):
     now = int(time.time())
     async with aiosqlite.connect(db_path) as conn:
         await conn.execute(b1.USERS_DDL)
+        await conn.execute(
+            "CREATE TABLE IF NOT EXISTS webapp_admin_settings (singleton INTEGER PRIMARY KEY, "
+            "referral_enabled INTEGER NOT NULL DEFAULT 0, referral_required_count INTEGER NOT NULL DEFAULT 0)"
+        )
         for uid in (USER, STAFF, NEWBIE, BANNED):
             await conn.execute("INSERT INTO users (user_id, lang, date) VALUES (?, 'uz', ?)", (uid, now))
         await conn.commit()
@@ -133,8 +150,7 @@ async def env(tmp_path):
             patch.object(admin_handlers, "bot", bot), patch.object(start_handlers, "connect", bound), \
             patch.object(start_handlers, "bot", bot), \
             patch.object(start_handlers.functions, "check_on_start", AsyncMock(return_value=True)), \
-            patch.object(start_handlers, "get_referral_gate_state", AsyncMock(return_value={
-                "unlocked": True, "ref_link": "https://t.me/x?start=ref_1", "current": 0, "required": 0})), \
+            patch.object(referral_gate, "connect", bound), \
             patch.object(content_handlers, "get_articles", AsyncMock(return_value=[{"id": "a1", "title": "T"}])):
         h = Env(bot, dp, session, db_path)
         h.refresher = refresher
@@ -166,9 +182,61 @@ async def test_stale_keyboard_is_resent_once_after_free_text_and_stamped(env):
     assert len(env.sent()) == 1
 
 
-async def test_never_sent_keyboard_null_is_refreshed(env):
+async def test_never_given_main_menu_null_is_not_refreshed(env):
+    """kb_sent_at NULL = the bot never gave this user the main menu: leave it to /start."""
+    await env.send(USER, "salom")
+    await env.tap_in(USER, "noop")
+    await env.send(USER, t("uz", "menu.laws"))
+    assert env.refreshes() == []
+    assert await env.kb(USER) is None
+
+
+async def test_referral_locked_start_and_later_text_get_no_main_menu(env):
+    await env.set_referral_gate(True, required=3)
+    await env.send(USER, "/start")
+    (gate_msg,) = env.sent()  # only the gate prompt
+    assert not isinstance(gate_msg.reply_markup, ReplyKeyboardMarkup)
+    await env.send(USER, "salom")
+    env.refresher.forget()
+    await env.send(USER, "salom")
+    assert len(env.sent()) == 1 and env.refreshes() == []
+    assert await env.kb(USER) is None
+
+
+async def test_gate_enabled_after_the_menu_blocks_the_refresh_until_unlocked(env):
+    await env.set_kb(USER, int(time.time()) - 7 * DAY)
+    await env.set_referral_gate(True, required=3)
+    await env.send(USER, "salom")
+    assert env.refreshes() == []
+    await env.set_referral_gate(False)
+    env.refresher.forget()
     await env.send(USER, "salom")
     assert len(env.refreshes()) == 1
+
+
+async def test_cached_not_subscribed_verdict_blocks_the_refresh(env):
+    await env.set_kb(USER, int(time.time()) - 7 * DAY)
+    await env.execute(
+        "INSERT INTO subscription_checks (user_id, checked_at, ok, missing_json) VALUES (?, ?, 0, '[]')",
+        (USER, int(time.time())),
+    )
+    await env.send(USER, "salom")
+    assert env.refreshes() == []
+    await env.execute("UPDATE subscription_checks SET ok = 1 WHERE user_id = ?", (USER,))
+    env.refresher.forget()
+    await env.send(USER, "salom")
+    assert len(env.refreshes()) == 1
+
+
+async def test_unsubscribed_start_gets_only_the_prompt(env):
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    prompt_kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="c", url="https://t.me/c")]])
+    with patch.object(start_handlers.functions, "check_on_start", AsyncMock(return_value=False)), \
+            patch.object(start_handlers, "build_channel_keyboard", AsyncMock(return_value=prompt_kb)):
+        await env.send(USER, "/start")
+        await env.send(USER, "salom")
+    assert [m.text for m in env.sent()] == [t("uz", "start.subscribe_prompt")]
 
 
 async def test_fresh_keyboard_sends_nothing(env):
@@ -190,7 +258,7 @@ async def test_start_does_not_cause_a_duplicate_keyboard(env):
 async def test_laws_tap_on_stale_keyboard_sends_one_menu_only(env):
     await env.set_kb(USER, int(time.time()) - 7 * DAY)
     await env.send(USER, t("uz", "menu.laws"))
-    assert [m.text for m in env.sent()] == [REFRESHED, t("uz", "content.laws.header")]
+    assert [m.text for m in env.sent()] == [t("uz", "content.laws.header"), REFRESHED]
 
 
 async def test_group_chat_sends_nothing(env):
@@ -250,8 +318,8 @@ async def test_concurrent_updates_send_one_keyboard(env):
 
 
 async def test_banned_unknown_and_unstarted_users_get_nothing(env):
-    for uid in (BANNED, NEWBIE):
-        await env.set_kb(uid, None)
+    for uid in (BANNED, NEWBIE, 900000000399):  # last: not in users
+        await env.set_kb(uid, int(time.time()) - 7 * DAY)
         await env.send(uid, "salom")
     assert env.refreshes() == []
 
