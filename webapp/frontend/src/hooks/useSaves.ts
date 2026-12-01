@@ -9,6 +9,7 @@ import { useState } from "react";
 
 import client from "../api/client";
 import { parseApiError } from "../lib/parseApiError";
+import { useAuthReady } from "../store/auth";
 import type { VacancyItem } from "../types";
 
 type JobsPage = { vacancies: VacancyItem[]; page: number; last_page: number; total_estimate: number };
@@ -62,6 +63,8 @@ export function useSaves(page = 1, limit = 10, enabled = true) {
   const queryClient = useQueryClient();
   const [saveLimitReached, setSaveLimitReached] = useState(false);
 
+  const authReady = useAuthReady();
+
   const list = useQuery({
     queryKey: ["saves", page, limit],
     queryFn: async () => {
@@ -71,7 +74,7 @@ export function useSaves(page = 1, limit = 10, enabled = true) {
       );
       return data;
     },
-    enabled,
+    enabled: enabled && authReady,
     staleTime: 0,
     refetchOnMount: "always",
     retry: false,

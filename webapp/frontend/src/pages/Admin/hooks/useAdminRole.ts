@@ -9,6 +9,7 @@ import {
   type AdminRole,
   type GateInfo,
 } from "./gateApi";
+import { useAuthReady } from "../../../store/auth";
 
 export type { AdminRole, GateInfo };
 export { ADMIN_ROLES, GATE_QUERY_KEY };
@@ -28,9 +29,12 @@ export const ROLE_LABEL_KEY: Record<AdminRole, TranslationKey> = {
 
 /** The shared `["auth","gate"]` query — one request for the whole app. */
 export function useGateQuery(): UseQueryResult<GateInfo> {
+  // Per-user check: asking before the boot's sign-in only 401s.
+  const authReady = useAuthReady();
   return useQuery<GateInfo>({
     queryKey: GATE_QUERY_KEY,
     queryFn: fetchGate,
+    enabled: authReady,
     retry: false,
     staleTime: 60_000,
   });
@@ -49,6 +53,8 @@ export type AdminRoleApi = {
 
 export function useAdminRole(): AdminRoleApi {
   const query = useGateQuery();
+  // A gate not asked yet (boot still signing in) is "loading", not "no role".
+  const isLoading = query.isLoading || (query.fetchStatus === "idle" && query.isPending);
   const role = query.data?.role ?? null;
   const refetch = query.refetch;
 
@@ -57,11 +63,11 @@ export function useAdminRole(): AdminRoleApi {
       role,
       isAdmin: Boolean(query.data?.is_admin),
       atLeast: (min: AdminRole) => roleAtLeast(role, min),
-      isLoading: query.isLoading,
+      isLoading,
       error: query.isError ? query.error : null,
       refetch: () => void refetch(),
     }),
-    [role, query.data?.is_admin, query.isLoading, query.isError, query.error, refetch],
+    [role, query.data?.is_admin, isLoading, query.isError, query.error, refetch],
   );
 }
 

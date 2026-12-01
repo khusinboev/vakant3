@@ -43,6 +43,13 @@ const common = {
   "gate.botStartBody":
     "Ilovadan foydalanish uchun botga o'ting va /start tugmasini bosing, so'ng bu sahifaga qayting.",
   "gate.botStartAction": "Botni ochish",
+  "gate.authLinkTitle": "Kirish havolasi eskirgan",
+  "gate.authLinkBody":
+    "Botga o'ting va /start bosing: bot yangi tugmalarni yuboradi, ilovani o'shalardan oching.",
+  "gate.authFailedTitle": "Kirib bo'lmadi",
+  "gate.authFailedBody":
+    "Hisobingizni aniqlab bo'lmadi. Botga o'ting, /start bosing va ilovani bot tugmasidan qayta oching.",
+  "gate.authRetry": "Qayta urinish",
   "gate.subscribeTitle": "Kanallarga obuna bo'ling",
   "gate.subscribeBody":
     "Ilovadan foydalanish uchun quyidagi kanallarga obuna bo'ling va \"Qayta tekshirish\" tugmasini bosing.",

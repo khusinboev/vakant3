@@ -13,7 +13,7 @@ import { useT } from "../i18n/useT";
 import { useLocale } from "../i18n/useLocale";
 import { ADMIN_USERNAME, BOT_USERNAME, openTelegramLink } from "../lib/constants";
 import { copyToClipboard, shareRefLink } from "../lib/share";
-import { useAuthStore } from "../store/auth";
+import { useAuthReady, useAuthStore } from "../store/auth";
 
 type WalletData = {
   balance: number;
@@ -29,6 +29,7 @@ export default function WalletPage() {
   const { formatMoney, formatNumber } = useLocale();
   const toast = useToast();
   const authUser = useAuthStore((s) => s.user);
+  const authReady = useAuthReady();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [topUpOpen, setTopUpOpen] = useState(false);
 
@@ -36,6 +37,7 @@ export default function WalletPage() {
   const payments = useQuery({
     queryKey: paymentKeys.config,
     queryFn: getPaymentsConfig,
+    enabled: authReady,
     staleTime: 60_000,
     retry: false,
   });
@@ -44,6 +46,7 @@ export default function WalletPage() {
   const paynet = useQuery({
     queryKey: paymentKeys.paynet,
     queryFn: getPaynetInfo,
+    enabled: authReady,
     staleTime: 60_000,
     retry: false,
   });
@@ -64,6 +67,7 @@ export default function WalletPage() {
       const { data } = await client.get<WalletData>("/wallet");
       return data;
     },
+    enabled: authReady,
   });
 
   const activatePro = useMutation({
