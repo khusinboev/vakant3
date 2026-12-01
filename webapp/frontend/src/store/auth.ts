@@ -45,6 +45,15 @@ function removeSession(): void {
 type AuthState = {
   user: UserProfile | null;
   isAuthenticated: boolean;
+  /**
+   * The launch's sign-in attempt has finished (successfully or not), so
+   * per-user queries may run. True from the start outside Telegram (no boot).
+   * Set by `hooks/useTelegramAuth.ts`, always, even when the boot throws.
+   */
+  authReady: boolean;
+  /** Why the boot ended without a session, when it did. */
+  bootFailure: "link_invalid" | null;
+  markAuthReady: (failure?: "link_invalid" | null) => void;
   setSession: (token: string, user: UserProfile) => void;
   /** Put back a session kept aside (bot-link fallback); `/auth/me` then loads the user. */
   restoreSession: (session: StoredSession) => void;
@@ -55,6 +64,9 @@ type AuthState = {
 export const useAuthStore = create<AuthState>((set) => ({
   user: null,
   isAuthenticated: Boolean(storageGet(TOKEN_KEY)),
+  authReady: false,
+  bootFailure: null,
+  markAuthReady: (failure = null) => set({ authReady: true, bootFailure: failure }),
   setSession: (token, user) => {
     writeSession(token, user?.user_id ?? null);
     set({ user, isAuthenticated: true });
@@ -74,3 +86,8 @@ export const useAuthStore = create<AuthState>((set) => ({
     set({ user, isAuthenticated: Boolean(user || stored) });
   },
 }));
+
+/** Per-user queries add `enabled: ... && authReady` so none leaves before the boot's sign-in. */
+export function useAuthReady(): boolean {
+  return useAuthStore((s) => s.authReady);
+}

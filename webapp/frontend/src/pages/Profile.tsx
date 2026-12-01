@@ -13,7 +13,7 @@ import { useT } from "../i18n/useT";
 import { useLocale } from "../i18n/useLocale";
 import { parseApiError } from "../lib/parseApiError";
 import { shareRefLink } from "../lib/share";
-import { useAuthStore } from "../store/auth";
+import { useAuthReady, useAuthStore } from "../store/auth";
 
 type WalletData = { balance: number; is_pro: boolean; pro_price: number; referral_reward: number };
 type ReferralStats = {
@@ -32,6 +32,7 @@ export default function Profile() {
   const queryClient = useQueryClient();
 
   const authUser = useAuthStore((s) => s.user);
+  const authReady = useAuthReady();
   const webApp = window.Telegram?.WebApp;
   const tgUser = webApp?.initDataUnsafe?.user;
 
@@ -45,6 +46,7 @@ export default function Profile() {
       const { data } = await client.get<ReferralStats>("/referral/stats");
       return data;
     },
+    enabled: authReady,
     retry: false,
   });
 
@@ -54,6 +56,7 @@ export default function Profile() {
       const { data } = await client.get<WalletData>("/wallet");
       return data;
     },
+    enabled: authReady,
     retry: false,
   });
 
@@ -63,6 +66,7 @@ export default function Profile() {
       const { data } = await client.get<{ enabled: boolean }>("/notifications/settings");
       return data;
     },
+    enabled: authReady,
     retry: 2,
     staleTime: 30_000,
   });

@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQuery, type InfiniteData } from "@tanstack/react-q
 import client from "../api/client";
 import { useLang } from "../i18n/useT";
 import { JOBS_LIST_KEY } from "./useSaves";
+import { useAuthReady } from "../store/auth";
 import type { VacancyDetailResponse, VacancyItem } from "../types";
 
 export type JobsParams = {
@@ -38,6 +39,8 @@ type JobsPageParam = { page: number; cursor?: string };
  */
 export function useJobs(params: JobsParams) {
   const lang = useLang();
+  // Per-user endpoint (entry gate): asking before the boot's sign-in only 401s.
+  const authReady = useAuthReady();
   return useInfiniteQuery<JobsPage, Error, InfiniteData<JobsPage>, readonly unknown[], JobsPageParam>({
     queryKey: [...JOBS_LIST_KEY, lang, params],
     queryFn: async ({ pageParam }) => {
@@ -51,6 +54,7 @@ export function useJobs(params: JobsParams) {
       if (lastPage.next_cursor) return { page: lastPage.page + 1, cursor: lastPage.next_cursor };
       return lastPage.page < lastPage.last_page ? { page: lastPage.page + 1 } : undefined;
     },
+    enabled: authReady,
     staleTime: 2 * 60 * 1000,   // 2 min — don't refetch on tab focus
     gcTime: 5 * 60 * 1000,      // keep pages in memory 5 min for back-navigation
   });
@@ -59,12 +63,13 @@ export function useJobs(params: JobsParams) {
 /** Single vacancy. Key: ["jobs","detail",uid,lang]. */
 export function useJobDetail(uid: string) {
   const lang = useLang();
+  const authReady = useAuthReady();
   return useQuery({
     queryKey: ["jobs", "detail", uid, lang],
     queryFn: async () => {
       const { data } = await client.get<VacancyDetailResponse>(`/jobs/${uid}`, { params: { lang } });
       return data;
     },
-    enabled: Boolean(uid)
+    enabled: Boolean(uid) && authReady,
   });
 }

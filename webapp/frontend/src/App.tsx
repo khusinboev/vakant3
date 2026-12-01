@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Route, Routes, Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import client from "./api/client";
+import AuthRequiredScreen from "./components/AuthRequiredScreen";
 import EntryLockScreen from "./components/EntryLockScreen";
 import ErrorBoundary from "./components/ErrorBoundary";
 import Layout from "./components/Layout/Layout";
@@ -87,6 +88,8 @@ export default function App() {
   useTelegramAuth();
 
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const authReady = useAuthStore((s) => s.authReady);
+  const bootFailure = useAuthStore((s) => s.bootFailure);
 
   // One server-side verdict for the whole entry flow: /start pressed, required
   // channels subscribed, referral condition met (webapp/core/entry_gate.py).
@@ -99,7 +102,7 @@ export default function App() {
     },
     retry: false,
     // The gate is a per-user check: asking before auth resolves always 401s.
-    enabled: isTelegramWebApp() && isAuthenticated,
+    enabled: isTelegramWebApp() && authReady && isAuthenticated,
   });
 
   const blockReason = gateBlockReason(gate.data);
@@ -113,6 +116,18 @@ export default function App() {
             <Landing />
           </Suspense>
         </ErrorBoundary>
+        <ToastHost />
+      </>
+    );
+  }
+
+  // Boot finished with no session and no initData to mint one: every per-user
+  // request would 401, so say so instead of showing an empty app. A session
+  // that dies later (a 401 clears it) lands here too.
+  if (authReady && !isAuthenticated && !window.Telegram?.WebApp?.initData) {
+    return (
+      <>
+        <AuthRequiredScreen linkInvalid={bootFailure === "link_invalid"} />
         <ToastHost />
       </>
     );

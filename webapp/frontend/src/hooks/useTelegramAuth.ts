@@ -8,7 +8,6 @@ import {
   consumeBotLink,
   isKeyboardLaunch,
   peekBotLink,
-  showBotLinkInvalid,
 } from "../lib/botLink";
 import { parseApiError } from "../lib/parseApiError";
 import { readStoredSession, useAuthStore } from "../store/auth";
@@ -43,7 +42,11 @@ type Boot = { plan: AuthBootPlan; previousUserId: number | null };
  * dropped right here, so no request ever leaves with another account's token.
  */
 function decideBoot(): Boot | null {
-  if (!isTelegramWebApp()) return null;
+  if (!isTelegramWebApp()) {
+    // Landing only: there is no sign-in to wait for.
+    useAuthStore.getState().markAuthReady();
+    return null;
+  }
   const wa = window.Telegram?.WebApp;
   const stored = readStoredSession();
   const botLink = peekBotLink();
@@ -136,44 +139,48 @@ async function loadStoredUser(queryClient: QueryClient): Promise<boolean> {
   }
 }
 
+/** How a boot ended when it could not sign in (see `store/auth.ts` `bootFailure`). */
+type BootFailure = "link_invalid" | null;
+
 async function exchangeBotLink(
   queryClient: QueryClient,
   plan: Extract<AuthBootPlan, { kind: "botLink" }>,
-): Promise<void> {
+): Promise<BootFailure> {
   const token = peekBotLink();
   consumeBotLink();
-  if (!token) return;
+  if (!token) return null;
   try {
     const { data } = await client.post<AuthResponse>("/auth/bot-link", { token });
     adopt(queryClient, data);
-    return;
+    return null;
   } catch (error) {
     if (plan.fallback) {
       // The link's owner already had a session here: keep using it.
       useAuthStore.getState().restoreSession(plan.fallback);
-      if (await loadStoredUser(queryClient)) return;
+      if (await loadStoredUser(queryClient)) return null;
     }
-    if (parseApiError(error).code === "BOT_LINK_INVALID") await showBotLinkInvalid();
+    // No session left: App shows `AuthRequiredScreen` (no alert on top of it).
+    return parseApiError(error).code === "BOT_LINK_INVALID" ? "link_invalid" : null;
   }
 }
 
-async function runBoot(queryClient: QueryClient, plan: AuthBootPlan): Promise<void> {
+async function runBoot(queryClient: QueryClient, plan: AuthBootPlan): Promise<BootFailure> {
   switch (plan.kind) {
     case "reuse":
     case "restore":
-      if (await loadStoredUser(queryClient)) return;
+      if (await loadStoredUser(queryClient)) return null;
       break;
     case "initData":
       await loginWithInitData(queryClient, window.Telegram?.WebApp?.initData ?? "");
-      return;
+      return null;
     case "botLink":
-      await exchangeBotLink(queryClient, plan);
-      return;
+      return exchangeBotLink(queryClient, plan);
     case "none":
       break;
   }
   const initData = await waitForInitData();
   if (initData) await loginWithInitData(queryClient, initData);
+  return null;
 }
 
 /**
@@ -185,6 +192,18 @@ export default function useTelegramAuth() {
   const queryClient = useQueryClient();
   useEffect(() => {
     if (!boot) return;
-    bootRun ??= runBoot(queryClient, boot.plan);
+    const plan = boot.plan;
+    // Per-user queries wait for `authReady`: mark it however the boot ends,
+    // a throw included, so the app can never stay in "loading" for good.
+    bootRun ??= (async () => {
+      let failure: BootFailure = null;
+      try {
+        failure = await runBoot(queryClient, plan);
+      } catch {
+        failure = null;
+      } finally {
+        useAuthStore.getState().markAuthReady(failure);
+      }
+    })();
   }, [queryClient]);
 }

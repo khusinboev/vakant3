@@ -13,9 +13,6 @@
  *    replaces any session cached on this device (owner rule: the app always
  *    opens as the current Telegram account; see `lib/authPlan.ts`).
  */
-import { createT, ensureDictionary } from "../i18n";
-import { currentLang } from "../store/lang";
-
 export const BOT_LINK_PARAM = "bt";
 const TOKEN_SHAPE = /^[A-Za-z0-9_-]{39}$/;
 /** Survives a reload of the same webview, after `bt` left the URL. */
@@ -109,23 +106,6 @@ export function isKeyboardLaunch(): boolean {
   } catch {
     return false;
   }
-}
-
-/** Tell the user the link is dead and how to get a new one. */
-export async function showBotLinkInvalid(): Promise<void> {
-  const lang = currentLang();
-  await ensureDictionary(lang);
-  const message = createT(lang)("error.BOT_LINK_INVALID");
-  try {
-    const wa = window.Telegram?.WebApp;
-    if (wa?.showAlert && wa.isVersionAtLeast?.("6.2")) {
-      wa.showAlert(message);
-      return;
-    }
-  } catch {
-    // Fall through.
-  }
-  window.alert(message);
 }
 
 /** Mark the token used: one exchange per page load. */

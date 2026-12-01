@@ -37,6 +37,13 @@ const common: Record<keyof CommonDict, string> = {
   "gate.botStartBody":
     "Чтобы пользоваться приложением, перейдите в бота, нажмите /start и вернитесь сюда.",
   "gate.botStartAction": "Открыть бота",
+  "gate.authLinkTitle": "Ссылка для входа устарела",
+  "gate.authLinkBody":
+    "Перейдите в бота и нажмите /start: бот пришлёт новые кнопки, откройте приложение через них.",
+  "gate.authFailedTitle": "Не удалось войти",
+  "gate.authFailedBody":
+    "Не получилось определить ваш аккаунт. Перейдите в бота, нажмите /start и снова откройте приложение кнопкой бота.",
+  "gate.authRetry": "Повторить",
   "gate.subscribeTitle": "Подпишитесь на каналы",
   "gate.subscribeBody":
     "Чтобы пользоваться приложением, подпишитесь на каналы ниже и нажмите «Проверить снова».",

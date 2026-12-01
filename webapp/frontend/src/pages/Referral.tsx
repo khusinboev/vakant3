@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import client from "../api/client";
+import { useAuthReady } from "../store/auth";
 import ReferralCard from "../components/Referral/ReferralCard";
 import { useT } from "../i18n/useT";
 import { useLocale } from "../i18n/useLocale";
@@ -16,6 +17,7 @@ type ReferralData = {
 export default function Referral() {
   const t = useT();
   const { formatNumber, formatDate } = useLocale();
+  const authReady = useAuthReady();
 
   const referral = useQuery<ReferralData>({
     queryKey: ["referral"],
@@ -23,6 +25,7 @@ export default function Referral() {
       const { data } = await client.get<ReferralData>("/referral");
       return data;
     },
+    enabled: authReady,
   });
 
   const wallet = useQuery<WalletData>({
@@ -31,6 +34,7 @@ export default function Referral() {
       const { data } = await client.get<WalletData>("/wallet");
       return data;
     },
+    enabled: authReady,
     retry: false,
   });
 

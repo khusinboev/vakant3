@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import client from "../../api/client";
+import { useAuthReady } from "../../store/auth";
 import useToast from "../../hooks/useToast";
 import { useLang, useT } from "../../i18n/useT";
 import { isApiErrorCode } from "../../lib/parseApiError";
@@ -92,15 +93,20 @@ export function useResumeSync({
   const awaitingDecisionRef = useRef(false);
   awaitingDecisionRef.current = conflict || serverDraftAvailable;
 
-  /** Only try the API when there is some credential to authenticate with. */
+  /**
+   * Only try the API once the boot's sign-in finished and there is some
+   * credential to authenticate with (read again when the boot completes).
+   */
+  const authReady = useAuthReady();
   const authHintAvailable = useMemo(
     () =>
+      authReady &&
       Boolean(
         localStorage.getItem("session_token") ||
           window.Telegram?.WebApp?.initData ||
           window.Telegram?.WebApp?.initDataUnsafe?.user?.id,
       ),
-    [],
+    [authReady],
   );
 
   const trackEvent = useCallback((payload: ResumeEventPayload) => {

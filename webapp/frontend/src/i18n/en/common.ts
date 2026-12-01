@@ -37,6 +37,13 @@ const common: Record<keyof CommonDict, string> = {
   "gate.botStartBody":
     "To use the app, open the bot, press /start and come back to this page.",
   "gate.botStartAction": "Open the bot",
+  "gate.authLinkTitle": "Your sign-in link has expired",
+  "gate.authLinkBody":
+    "Open the bot and press /start: it sends fresh buttons, then open the app from them.",
+  "gate.authFailedTitle": "Could not sign you in",
+  "gate.authFailedBody":
+    "We could not identify your account. Open the bot, press /start and reopen the app from the bot's button.",
+  "gate.authRetry": "Try again",
   "gate.subscribeTitle": "Subscribe to the channels",
   "gate.subscribeBody":
     "To use the app, subscribe to the channels below and then tap \"Check again\".",
