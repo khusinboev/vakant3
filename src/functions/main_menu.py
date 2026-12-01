@@ -7,11 +7,10 @@ dead link. The bot therefore re-sends it:
 
 * on every /start, /lang change and subscription check (``send_main_menu``);
 * after any private-chat interaction once the keyboard is older than
-  ``REFRESH_AFTER_SECONDS`` (6 days, far inside the TTL) or was never sent with
-  signed links (``users.kb_sent_at`` NULL, migration m022): the
-  ``KeyboardRefreshMiddleware`` in ``src/middleware/keyboard_refresh.py``;
-* before the laws/HR content on those taps (``refresh_if_stale``), so the
-  menu lands above the content; the middleware then sees a fresh stamp.
+  ``REFRESH_AFTER_SECONDS`` (6 days, far inside the TTL), only for users the
+  bot already gave the main menu (``users.kb_sent_at``, migration m022) and
+  whose gates are open: ``KeyboardRefreshMiddleware`` in
+  ``src/middleware/keyboard_refresh.py`` (it also covers laws/HR taps).
 
 A user who only ever taps the app buttons and never writes to the bot is not
 reached (the bot does not push keyboards unprompted); the 60-day TTL covers
@@ -28,7 +27,6 @@ from aiogram.types import Message
 from src.buttons.buttuns import main_menu_kb
 from src.db.connection import connect
 from src.filters.admin import current_admin_role
-from src.i18n import DEFAULT_LANG, t
 
 logger = logging.getLogger(__name__)
 
@@ -66,27 +64,3 @@ async def send_main_menu_to_chat(
     sent = await bot.send_message(chat_id, text, reply_markup=main_menu_kb(lang, user_id, role))
     await _mark_sent(user_id)
     return sent
-
-
-async def keyboard_is_stale(user_id: int, now: float | None = None) -> bool:
-    try:
-        async with connect() as conn:
-            cursor = await conn.execute("SELECT kb_sent_at FROM users WHERE user_id = ?", (int(user_id),))
-            row = await cursor.fetchone()
-    except Exception as exc:
-        logger.warning("kb_sent_at not read user_id=%s: %s", user_id, exc)
-        return False
-    if row is None:
-        return False
-    sent_at = row[0]
-    if sent_at is None:
-        return True
-    return (time.time() if now is None else now) - int(sent_at) >= REFRESH_AFTER_SECONDS
-
-
-async def refresh_if_stale(message: Message, user_id: int, lang: str = DEFAULT_LANG) -> bool:
-    """Re-send the keyboard when its login links are old. True when it was sent."""
-    if not await keyboard_is_stale(user_id):
-        return False
-    await send_main_menu(message, user_id, lang, t(lang, "menu.refreshed"))
-    return True
