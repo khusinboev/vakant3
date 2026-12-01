@@ -17,6 +17,8 @@ IDEMPOTENCY_TTL_SECONDS = 7 * 24 * 60 * 60
 SENT_NOTIFICATIONS_TTL_SECONDS = 60 * 24 * 60 * 60
 VACANCY_CACHE_TTL_SECONDS = 24 * 60 * 60
 RESUME_EVENTS_TTL_SECONDS = 90 * 24 * 60 * 60
+#: The hourly WAL checkpoint gives up on readers after this long (see checkpoint_wal).
+CHECKPOINT_BUSY_TIMEOUT_MS = 200
 AUDIT_LOG_TTL_SECONDS = 365 * 24 * 60 * 60
 #: Finished ``bot_jobs`` rows are only read while the panel polls the job it
 #: just created; a week is far past that.
@@ -153,10 +155,22 @@ async def purge_expired(db, *, chunk: int = DELETE_CHUNK_ROWS) -> dict[str, int]
 
 
 async def checkpoint_wal(db) -> bool:
-    """Fold the WAL back into the database file and shrink it."""
+    """Fold the WAL back into the database file and shrink it.
+
+    TRUNCATE waits for readers with the connection's busy handler while it holds
+    the writer lock, so a pooled connection (busy_timeout 5000) blocked the bot's
+    writers for 5 s whenever a reader such as the nightly backup was open.
+    Run it with a short busy timeout and restore the previous value: a blocked
+    checkpoint just retries next hour.
+    """
     try:
-        cursor = await db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        row = await cursor.fetchone()
+        previous = int((await (await db.execute("PRAGMA busy_timeout")).fetchone())[0])
+        await db.execute(f"PRAGMA busy_timeout={CHECKPOINT_BUSY_TIMEOUT_MS}")
+        try:
+            cursor = await db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            row = await cursor.fetchone()
+        finally:
+            await db.execute(f"PRAGMA busy_timeout={previous}")
         if row is not None and int(row[0]) != 0:
             # 1 = the checkpoint was blocked by a reader; harmless, try again later.
             _log.info("wal checkpoint busy: %s", tuple(row))

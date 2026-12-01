@@ -158,6 +158,32 @@ async def test_checkpoint_wal_reports_busy_when_a_reader_blocks_it(tmp_path):
         await writer.close()
 
 
+async def test_checkpoint_wal_does_not_wait_out_a_reader_and_restores_busy_timeout(tmp_path):
+    # A pooled API connection runs with busy_timeout=5000: the hourly TRUNCATE
+    # checkpoint must not hold the writer lock that long while a reader (the
+    # nightly backup) is open — the bot's writers would fail "database is locked".
+    path = tmp_path / "slow.sqlite3"
+    writer = await aiosqlite.connect(path)
+    reader = await aiosqlite.connect(path)
+    try:
+        await writer.execute("PRAGMA journal_mode=WAL")
+        await writer.execute("PRAGMA busy_timeout=5000")
+        await writer.execute("CREATE TABLE t (v INTEGER)")
+        await writer.commit()
+        await reader.execute("BEGIN")
+        await (await reader.execute("SELECT COUNT(*) FROM t")).fetchone()
+        await writer.execute("INSERT INTO t VALUES (1)")
+        await writer.commit()
+        started = time.monotonic()
+        assert await checkpoint_wal(writer) is False
+        assert time.monotonic() - started < 2.0
+        row = await (await writer.execute("PRAGMA busy_timeout")).fetchone()
+        assert int(row[0]) == 5000
+    finally:
+        await reader.close()
+        await writer.close()
+
+
 async def _create(db, ddl: str) -> None:
     await db.execute(ddl)
     await db.commit()
