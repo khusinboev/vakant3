@@ -42,18 +42,25 @@ function removeSession(): void {
   }
 }
 
+export type BootFailure = "link_invalid" | "link_retry" | null;
+
 type AuthState = {
   user: UserProfile | null;
   isAuthenticated: boolean;
   /**
    * The launch's sign-in attempt has finished (successfully or not), so
-   * per-user queries may run. True from the start outside Telegram (no boot).
-   * Set by `hooks/useTelegramAuth.ts`, always, even when the boot throws.
+   * per-user queries may run. Starts false; `hooks/useTelegramAuth.ts` sets
+   * it when that module is imported outside Telegram (no boot there), else
+   * when the boot ends, always, even when the boot throws.
    */
   authReady: boolean;
-  /** Why the boot ended without a session, when it did. */
-  bootFailure: "link_invalid" | null;
-  markAuthReady: (failure?: "link_invalid" | null) => void;
+  /**
+   * Why the boot ended without a session, when it did: `link_invalid` = the
+   * server refused the bot link; `link_retry` = the exchange failed
+   * transiently (network, 5xx, 429) and can be retried in place.
+   */
+  bootFailure: BootFailure;
+  markAuthReady: (failure?: BootFailure) => void;
   setSession: (token: string, user: UserProfile) => void;
   /** Put back a session kept aside (bot-link fallback); `/auth/me` then loads the user. */
   restoreSession: (session: StoredSession) => void;

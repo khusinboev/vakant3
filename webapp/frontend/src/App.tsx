@@ -127,7 +127,7 @@ export default function App() {
   if (authReady && !isAuthenticated && !window.Telegram?.WebApp?.initData) {
     return (
       <>
-        <AuthRequiredScreen linkInvalid={bootFailure === "link_invalid"} />
+        <AuthRequiredScreen failure={bootFailure} />
         <ToastHost />
       </>
     );

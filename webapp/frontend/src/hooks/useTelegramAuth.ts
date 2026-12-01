@@ -10,7 +10,7 @@ import {
   peekBotLink,
 } from "../lib/botLink";
 import { parseApiError } from "../lib/parseApiError";
-import { readStoredSession, useAuthStore } from "../store/auth";
+import { readStoredSession, useAuthStore, type BootFailure } from "../store/auth";
 import { useLangStore } from "../store/lang";
 import type { UserProfile } from "../types";
 
@@ -139,8 +139,30 @@ async function loadStoredUser(queryClient: QueryClient): Promise<boolean> {
   }
 }
 
-/** How a boot ended when it could not sign in (see `store/auth.ts` `bootFailure`). */
-type BootFailure = "link_invalid" | null;
+/**
+ * A bot link whose exchange failed transiently, kept IN MEMORY ONLY (never
+ * stored, never logged) for `retryBotLink`. It is the token of this very
+ * launch, so it can only sign in its own account; it is dropped on success
+ * and on BOT_LINK_INVALID. A reload loses it on purpose.
+ */
+let retryToken: string | null = null;
+
+/** Exchange `token`; on failure say whether a retry can help. */
+async function postBotLink(queryClient: QueryClient, token: string): Promise<BootFailure | "ok"> {
+  try {
+    const { data } = await client.post<AuthResponse>("/auth/bot-link", { token });
+    retryToken = null;
+    adopt(queryClient, data);
+    return "ok";
+  } catch (error) {
+    if (parseApiError(error).code === "BOT_LINK_INVALID") {
+      retryToken = null;
+      return "link_invalid";
+    }
+    retryToken = token;
+    return "link_retry";
+  }
+}
 
 async function exchangeBotLink(
   queryClient: QueryClient,
@@ -149,19 +171,29 @@ async function exchangeBotLink(
   const token = peekBotLink();
   consumeBotLink();
   if (!token) return null;
-  try {
-    const { data } = await client.post<AuthResponse>("/auth/bot-link", { token });
-    adopt(queryClient, data);
-    return null;
-  } catch (error) {
-    if (plan.fallback) {
-      // The link's owner already had a session here: keep using it.
-      useAuthStore.getState().restoreSession(plan.fallback);
-      if (await loadStoredUser(queryClient)) return null;
+  const result = await postBotLink(queryClient, token);
+  if (result === "ok") return null;
+  if (plan.fallback) {
+    // The link's owner already had a session here: keep using it.
+    useAuthStore.getState().restoreSession(plan.fallback);
+    if (await loadStoredUser(queryClient)) {
+      retryToken = null;
+      return null;
     }
-    // No session left: App shows `AuthRequiredScreen` (no alert on top of it).
-    return parseApiError(error).code === "BOT_LINK_INVALID" ? "link_invalid" : null;
   }
+  // No session left: App shows `AuthRequiredScreen` (no alert on top of it).
+  return result;
+}
+
+/**
+ * "Try again" on `AuthRequiredScreen` after a transient exchange failure:
+ * re-posts the same launch's link in place (a reload would have no link).
+ */
+export async function retryBotLink(queryClient: QueryClient): Promise<void> {
+  const token = retryToken;
+  if (!token) return;
+  const result = await postBotLink(queryClient, token);
+  useAuthStore.getState().markAuthReady(result === "ok" ? null : result);
 }
 
 async function runBoot(queryClient: QueryClient, plan: AuthBootPlan): Promise<BootFailure> {
