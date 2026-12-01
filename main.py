@@ -16,6 +16,7 @@ from src.functions.notification_scheduler import notification_loop
 from src.functions.weekly_stats_scheduler import weekly_stats_loop
 from src.handlers import admin, content, membership, start
 from src.ingest.runner import ingest_loop
+from src.middleware.keyboard_refresh import KeyboardRefreshMiddleware
 from src.middleware.middlewares import StatsMiddleware
 
 # Logging
@@ -30,6 +31,11 @@ logger = logging.getLogger(__name__)
 stats_middleware = StatsMiddleware(BASE_DIR)
 dp.message.middleware(stats_middleware)
 dp.callback_query.middleware(stats_middleware)
+
+# Re-sends the main keyboard (fresh signed Mini App links) after any private-chat
+# update once it is 6+ days old; skips the admin panel router and FSM flows.
+keyboard_refresh = KeyboardRefreshMiddleware(skip_routers=(admin.router,))
+keyboard_refresh.install(dp)  # after stats: its inner tracker must run after StatsMiddleware
 
 
 def include_routers(dispatcher) -> None:

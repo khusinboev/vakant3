@@ -70,6 +70,30 @@ def test_expiry_boundary():
     assert verify_bot_link(token, secret=SECRET, now=NOW + BOT_LINK_TTL_SECONDS) is None
 
 
+DAY = 86_400
+
+
+def test_ttl_is_sixty_days():
+    """Owner decision: keyboards live for weeks on the client, so links last 60 days."""
+    assert BOT_LINK_TTL_SECONDS == 60 * DAY
+
+
+def test_a_37_day_old_link_verifies_and_a_61_day_old_one_does_not():
+    token = sign_bot_link(UID, secret=SECRET, now=NOW)
+    link = verify_bot_link(token, secret=SECRET, now=NOW + 37 * DAY)
+    assert link is not None and link.user_id == UID
+    assert link.expires_at == NOW + 60 * DAY
+    assert verify_bot_link(token, secret=SECRET, now=NOW + 61 * DAY) is None
+
+
+def test_revocation_still_wins_over_a_long_lived_link():
+    token = sign_bot_link(UID, secret=SECRET, now=NOW)
+    link = verify_bot_link(token, secret=SECRET, now=NOW + 37 * DAY)
+    assert link is not None
+    assert is_revoked(link, NOW + 30 * DAY) is True  # banned after issue: dead
+    assert is_revoked(link, NOW - 1) is False
+
+
 def test_future_issue_date_beyond_skew_is_refused():
     token = sign_bot_link(UID, secret=SECRET, now=NOW + 61)
     assert verify_bot_link(token, secret=SECRET, now=NOW) is None
@@ -319,6 +343,22 @@ async def test_ban_revokes_links_issued_before_it(harness):
     assert answer.json()["detail"] == {"code": "BOT_LINK_INVALID"}
     # Other users' links are untouched.
     assert (await _exchange(harness, _token(USER2))).status_code == 200
+
+
+async def test_exchange_accepts_a_37_day_old_link_unless_revoked(harness):
+    """The prod case: a keyboard sent 37 days ago still signs the user in."""
+    old = _token(now=time.time() - 37 * DAY)
+    response = await _exchange(harness, old)
+    assert response.status_code == 200, response.text
+    assert response.json()["user"]["user_id"] == USER
+    await harness.execute(
+        "UPDATE users SET bot_links_before = ? WHERE user_id = ?", (int(time.time() - 30 * DAY), USER)
+    )
+    revoked = await _exchange(harness, old)
+    assert revoked.status_code == 401
+    assert revoked.json()["detail"] == {"code": "BOT_LINK_INVALID"}
+    expired = await _exchange(harness, _token(USER2, now=time.time() - 61 * DAY))
+    assert expired.status_code == 401
 
 
 async def test_unban_does_not_move_the_watermark(harness):

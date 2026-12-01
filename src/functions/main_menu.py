@@ -1,36 +1,40 @@
 """Sending the persistent main reply keyboard, and keeping its links fresh.
 
 The keyboard's Mini App buttons carry a per-user signed ``bt`` login link that
-is valid for 7 days (``BOT_LINK_TTL_SECONDS``). Telegram keeps a reply keyboard
+is valid for 60 days (``BOT_LINK_TTL_SECONDS``). Telegram keeps a reply keyboard
 on the client until it is replaced, so a stale one would open the app with a
 dead link. The bot therefore re-sends it:
 
 * on every /start, /lang change and subscription check (``send_main_menu``);
-* on the next text interaction the user has with the bot once the keyboard is
-  older than ``REFRESH_AFTER_SECONDS`` (6 days) or was never sent with signed
-  links (``users.kb_sent_at`` NULL, migration m022): ``refresh_if_stale``.
+* after any private-chat interaction once the keyboard is older than
+  ``REFRESH_AFTER_SECONDS`` (6 days, far inside the TTL) or was never sent with
+  signed links (``users.kb_sent_at`` NULL, migration m022): the
+  ``KeyboardRefreshMiddleware`` in ``src/middleware/keyboard_refresh.py``;
+* before the laws/HR content on those taps (``refresh_if_stale``), so the
+  menu lands above the content; the middleware then sees a fresh stamp.
 
-Cost of the check: one indexed single-row read per laws/HR tap. A user who only
-ever taps the app buttons and never writes to the bot is not reached (the bot
-does not push keyboards unprompted); /start fixes that.
+A user who only ever taps the app buttons and never writes to the bot is not
+reached (the bot does not push keyboards unprompted); the 60-day TTL covers
+that gap, and /start fixes it.
 """
 from __future__ import annotations
 
 import logging
 import time
 
+from aiogram import Bot
 from aiogram.types import Message
 
 from src.buttons.buttuns import main_menu_kb
 from src.db.connection import connect
 from src.filters.admin import current_admin_role
-from src.functions.webapp_link import BOT_LINK_TTL_SECONDS
 from src.i18n import DEFAULT_LANG, t
 
 logger = logging.getLogger(__name__)
 
-#: One day of margin before the 7-day link dies.
-REFRESH_AFTER_SECONDS = BOT_LINK_TTL_SECONDS - 86_400
+#: Re-send long before the 60-day link dies (a keyboard is only replaceable
+#: when the user writes, so leave weeks of margin for quiet users).
+REFRESH_AFTER_SECONDS = 6 * 86_400
 
 
 async def _mark_sent(user_id: int) -> None:
@@ -50,6 +54,16 @@ async def send_main_menu(
     """Send ``text`` carrying the main keyboard for ``user_id`` and stamp it."""
     role = admin_role if admin_role is not None else await current_admin_role(user_id)
     sent = await message.answer(text, reply_markup=main_menu_kb(lang, user_id, role))
+    await _mark_sent(user_id)
+    return sent
+
+
+async def send_main_menu_to_chat(
+    bot: Bot, chat_id: int, user_id: int, lang: str, text: str, *, admin_role: str | None = None
+) -> Message:
+    """Like :func:`send_main_menu` for a chat id (callback queries have no usable Message)."""
+    role = admin_role if admin_role is not None else await current_admin_role(user_id)
+    sent = await bot.send_message(chat_id, text, reply_markup=main_menu_kb(lang, user_id, role))
     await _mark_sent(user_id)
     return sent
 
