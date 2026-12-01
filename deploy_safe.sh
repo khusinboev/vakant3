@@ -5,7 +5,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-SERVER="root@193.187.129.197"  # migrated 2026-09-30; host is shared with other projects
+SERVER="root@62.84.186.180"  # migrated again (DNS verified 2026-12-01); host is shared with other projects
 REMOTE_ROOT="/home/vakant"
 
 cd "$SCRIPT_DIR"
