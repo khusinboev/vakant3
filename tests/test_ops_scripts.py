@@ -66,7 +66,7 @@ def env(tmp_path):
         'exit "${FAKE_HEALTH_RC:-0}"\n'
     )
     (bin_dir / "systemctl").write_text("#!/usr/bin/env bash\nexit 0\n")
-    (bin_dir / "df").write_text("#!/usr/bin/env bash\necho 'Use%'\necho ' 10%'\n")
+    (bin_dir / "df").write_text("#!/usr/bin/env bash\necho 'Use%'\necho \" ${FAKE_DF_PCT:-10}%\"\n")
     for name in ("curl", "systemctl", "df"):
         (bin_dir / name).chmod(0o755)
     env_file = tmp_path / ".env"
@@ -184,9 +184,54 @@ def test_db_problem_alerts_once_and_recovery_is_announced_once(env):
 
 
 def test_existing_checks_still_alert(env):
+    # api_health is a restart-prone check: it alerts on the second failing run in a row.
+    _run(HEALTHCHECK, {**env, "FAKE_HEALTH_RC": "7"})
     _run(HEALTHCHECK, {**env, "FAKE_HEALTH_RC": "7"})
     sends = _sends(env)
     assert len(sends) == 2 and all("api_health" in line for line in sends)
+
+
+def test_a_single_failed_api_check_is_not_an_incident(env):
+    # A service restart (deploy, unattended-upgrades + needrestart) keeps the API
+    # down for one 5-minute run: no alert and no "recovered" message afterwards.
+    _run(HEALTHCHECK, {**env, "FAKE_HEALTH_RC": "7"})
+    assert _sends(env) == []
+    assert Path(env["VAKANT_HEALTH_STATE"]).read_text().strip() == "pending"
+    _run(HEALTHCHECK, env)
+    assert _sends(env) == []
+    assert Path(env["VAKANT_HEALTH_STATE"]).read_text().strip() == "ok"
+
+
+def test_a_lasting_api_outage_alerts_once_and_recovers_once(env):
+    for _ in range(3):
+        _run(HEALTHCHECK, {**env, "FAKE_HEALTH_RC": "7"})
+    sends = _sends(env)
+    assert len(sends) == 2 and all("api_health" in line for line in sends)
+    _run(HEALTHCHECK, env)
+    sends = _sends(env)
+    assert len(sends) == 4 and all("tiklandi" in line for line in sends[2:])
+
+
+def test_disk_alerts_at_once_and_names_the_biggest_directories(env, tmp_path):
+    root = tmp_path / "disk"
+    (root / "backups" / "big").mkdir(parents=True)
+    (root / "small").mkdir()
+    (root / "backups" / "big" / "dump").write_bytes(os.urandom(3 * 1024 * 1024))
+    (root / "small" / "f").write_bytes(os.urandom(64 * 1024))
+    _run(HEALTHCHECK, {**env, "FAKE_DF_PCT": "95", "HC_DISK_ROOT": str(root)})
+    sends = _sends(env)
+    assert len(sends) == 2  # one line per admin: the hint stays on the same line
+    for line in sends:
+        assert "disk_95%" in line and f"{root}/backups/big 3M" in line
+        # the parent that only holds the listed child is not repeated
+        assert f"{root}/backups " not in line
+        # biggest first
+        assert line.index(f"{root}/backups/big") < line.index(f"{root}/small")
+
+
+def test_disk_below_threshold_is_fine(env):
+    _run(HEALTHCHECK, {**env, "FAKE_DF_PCT": "91"})
+    assert _sends(env) == []
 
 
 # ─── restore_check ──────────────────────────────────────────────────────────

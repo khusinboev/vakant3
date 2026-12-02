@@ -68,20 +68,56 @@ fi
 
 TOKEN=$(grep "^TOKEN=" "$ENV" | cut -d= -f2-)
 ADMINS=$(grep "^ADMIN_IDS=" "$ENV" | cut -d= -f2- | tr "," " ")
+# Two kinds of problems:
+#   - restart-prone (API health, the two units): a deploy or an unattended-upgrades
+#     + needrestart pass keeps them down for a few minutes, so they alert only when
+#     seen in two runs in a row (state "pending" after the first one, silent if it clears);
+#   - everything else (disk, DB): alerts on the first run.
 PROBLEMS=""
+DEFERRABLE=1
 curl -fs -m 8 "$HEALTH_URL" >/dev/null || PROBLEMS="$PROBLEMS api_health"
 for s in vakant-api vakant-bot; do systemctl is-active --quiet "$s" || PROBLEMS="$PROBLEMS $s"; done
-USED=$(df --output=pcent / | tail -1 | tr -dc 0-9); [ "$USED" -ge 92 ] && PROBLEMS="$PROBLEMS disk_${USED}%"
+USED=$(df --output=pcent / | tail -1 | tr -dc 0-9)
+if [ "${USED:-0}" -ge 92 ]; then PROBLEMS="$PROBLEMS disk_${USED}%"; DEFERRABLE=0; fi
 DBP=$(db_problems)
-[ -n "$DBP" ] && PROBLEMS="$PROBLEMS $DBP"
+if [ -n "$DBP" ]; then PROBLEMS="$PROBLEMS $DBP"; DEFERRABLE=0; fi
 PREV=$(cat "$STATE" 2>/dev/null || echo ok)
+
+# The disk is shared with other projects: name the biggest directories (only when alerting).
+disk_hint() {
+  # Top 10 by size, drop entries that merely contain a listed child (keep the most
+  # specific path), print the first 3.
+  timeout 60 du -xk --max-depth=2 "${HC_DISK_ROOT:-/}" 2>/dev/null \
+    | sort -rn | sed -n '2,11p' \
+    | awk '{ size[NR] = $1; path[NR] = $2 }
+           END {
+             shown = 0
+             for (i = 1; i <= NR && shown < 3; i++) {
+               parent = 0
+               for (j = 1; j <= NR; j++) if (j != i && index(path[j], path[i] "/") == 1) parent = 1
+               if (parent) continue
+               s = (size[i] >= 1048576) ? sprintf("%.1fG", size[i] / 1048576) : sprintf("%dM", size[i] / 1024)
+               printf "%s%s %s", (shown ? ", " : ""), path[i], s
+               shown++
+             }
+           }'
+}
+
 if [ -n "$PROBLEMS" ]; then
-  if [ "$PREV" = "ok" ]; then
-    for id in $ADMINS; do curl -s -m 8 -o /dev/null "https://api.telegram.org/bot$TOKEN/sendMessage" --data-urlencode "chat_id=$id" --data-urlencode "text=⚠️ vakant3 muammo: $PROBLEMS ($(date +%H:%M))"; done
+  if [ "$PREV" = "ok" ] && [ "$DEFERRABLE" = 1 ]; then
+    echo "pending" > "$STATE"
+    exit 0
+  fi
+  if [ "$PREV" != "bad" ]; then
+    TEXT="⚠️ vakant3 muammo: $PROBLEMS ($(date +%H:%M))"
+    case "$PROBLEMS" in
+      *disk_*) HINT=$(disk_hint); [ -n "$HINT" ] && TEXT="$TEXT; eng katta: $HINT" ;;
+    esac
+    for id in $ADMINS; do curl -s -m 8 -o /dev/null "https://api.telegram.org/bot$TOKEN/sendMessage" --data-urlencode "chat_id=$id" --data-urlencode "text=$TEXT"; done
   fi
   echo "bad" > "$STATE"
 else
-  if [ "$PREV" != "ok" ]; then
+  if [ "$PREV" = "bad" ]; then  # "pending" never alerted, so it recovers silently
     for id in $ADMINS; do curl -s -m 8 -o /dev/null "https://api.telegram.org/bot$TOKEN/sendMessage" --data-urlencode "chat_id=$id" --data-urlencode "text=✅ vakant3 tiklandi ($(date +%H:%M))"; done
   fi
   echo "ok" > "$STATE"

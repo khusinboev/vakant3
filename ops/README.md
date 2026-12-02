@@ -9,13 +9,20 @@ it is never run against production and never reads the server `.env`.
 
 Cron, every 5 minutes. Collects problem tokens and alerts every `ADMIN_IDS` admin through
 the bot **once** when an incident starts (`⚠️ vakant3 muammo: ...`) and once when it is over
-(`✅ vakant3 tiklandi`); the state lives in `data/.health_state` (`ok`/`bad`).
+(`✅ vakant3 tiklandi`); the state lives in `data/.health_state` (`ok`/`pending`/`bad`).
+
+`api_health`, `vakant-api` and `vakant-bot` alert only when they fail in **two runs in a row**
+(the first failing run sets `pending`, a pass after it clears silently): a deploy or an
+unattended-upgrades + needrestart pass restarts the services for a few minutes. Disk and DB
+problems alert on the first run. A disk alert also names the three biggest directories
+(`du -x --max-depth=2`, 60 s timeout, parents that only hold a listed child are skipped),
+because the disk is shared with other projects.
 
 | Token | Check |
 |-------|-------|
 | `api_health` | `GET http://localhost:8001/api/health` fails |
 | `vakant-api`, `vakant-bot` | the systemd unit is not active |
-| `disk_NN%` | `/` is 92% full or more |
+| `disk_NN%` | `/` is 92% full or more (`; eng katta: <dir> <size>, ...`) |
 | `broadcast_<id>_stalled_<N>min` | a `running` broadcast made no progress for > 30 min (newest of `started_at` and its targets' `sent_at`/`claimed_at`/`last_attempt_at`) |
 | `errors_<N>_in_10min` | more than 50 `error_log` rows in the last 10 minutes |
 | `db_size_<N>MB` | the DB file is larger than 1 GB |
